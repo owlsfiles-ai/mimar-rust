@@ -1,10 +1,27 @@
 use std::process::ExitCode;
 
+fn arabic_ui() -> bool {
+    // Seed localization: Arabic/English usage from the locale, like the
+    // main app's ar-first UI. Full 20-language UI stays in the app.
+    ["LC_ALL", "LANG"].iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .any(|v| v.to_ascii_lowercase().starts_with("ar"))
+}
+
 fn usage() -> ExitCode {
-    eprintln!("mimar (Rust edition) 0.1.0 — Mi'mar CAD seed");
-    eprintln!("usage: mimar info <file.dxf>");
-    eprintln!("       mimar svg  <file.dxf> <out.svg>   (refuses to overwrite the input)");
-    eprintln!("       mimar check <file.dxf>");
+    if arabic_ui() {
+        eprintln!("مِعمار (نسخة Rust) 0.2.0 — بذرة نواة");
+        eprintln!("الاستعمال: mimar info <file.dxf>        كيانات وطبقات وحدود");
+        eprintln!("          mimar svg  <file.dxf> <out.svg>  تصدير SVG (يرفض الكتابة فوق الأصل)");
+        eprintln!("          mimar check <file.dxf>       تدقيق");
+        eprintln!("          mimar find <file.dxf> <نص>   بحث في النصوص والطبقات");
+    } else {
+        eprintln!("mimar (Rust edition) 0.2.0 — Mi'mar CAD kernel seed");
+        eprintln!("usage: mimar info <file.dxf>");
+        eprintln!("       mimar svg  <file.dxf> <out.svg>   (refuses to overwrite the input)");
+        eprintln!("       mimar check <file.dxf>");
+        eprintln!("       mimar find <file.dxf> <query>     search texts and layers");
+    }
     ExitCode::from(2)
 }
 
@@ -12,8 +29,7 @@ fn load(path: &str) -> Result<mimar::Drawing, ExitCode> {
     let bytes = std::fs::read(path).map_err(|e| {
         eprintln!("error: cannot read {path}: {e}"); ExitCode::from(1)
     })?;
-    let text = String::from_utf8_lossy(&bytes);
-    mimar::parse_dxf(&text).map_err(|e| {
+    mimar::parse_dxf_bytes(&bytes).map_err(|e| {
         eprintln!("error: {path}: {e}"); ExitCode::from(1)
     })
 }
@@ -65,6 +81,18 @@ fn main() -> ExitCode {
                 for i in &issues { println!("issue: {i}"); }
                 ExitCode::from(1)
             }
+        }
+        Some("find") if args.len() >= 4 => {
+            let d = match load(&args[2]) { Ok(d) => d, Err(c) => return c };
+            let query = args[3..].join(" ");
+            let hits = mimar::search(&d, &query);
+            for h in &hits {
+                match h.pos {
+                    Some(p) => println!("{} [{}] {} @ ({}, {})", h.kind, h.layer, h.label, p.x, p.y),
+                    None => println!("{} {}", h.kind, h.label),
+                }
+            }
+            if hits.is_empty() { ExitCode::from(1) } else { ExitCode::SUCCESS }
         }
         _ => usage(),
     }

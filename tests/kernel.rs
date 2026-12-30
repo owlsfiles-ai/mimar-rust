@@ -99,3 +99,103 @@ fn sample_room_parses() {
     assert_eq!(d.entities.len(), 8);
     assert!(validate(&d).is_empty(), "{:?}", validate(&d));
 }
+
+
+#[test]
+fn old_polyline_vertex_bulge_honored() {
+    // POLYLINE/VERTEX (pre-LWPOLYLINE) with bulge +1 on a closed chord:
+    // same ezdxf-verified semicircle as LWPOLYLINE.
+    let d = dxf("0\nPOLYLINE\n8\nW\n70\n1\n10\n0\n20\n0\n30\n0\n\
+                 0\nVERTEX\n8\nW\n10\n0\n20\n0\n42\n1.0\n\
+                 0\nVERTEX\n8\nW\n10\n20\n20\n0\n\
+                 0\nSEQEND\n8\nW\n");
+    assert_eq!(d.entities.len(), 1);
+    assert_eq!(d.kinds()["POLYLINE"], 1);
+    let bb = d.bbox().unwrap();
+    assert!((bb.max.y - 10.0).abs() < 0.05, "max.y={}", bb.max.y);
+    assert!(d.skipped.is_empty(), "{:?}", d.skipped);
+}
+
+#[test]
+fn polyline_mesh_counted_not_faked() {
+    let d = dxf("0\nPOLYLINE\n8\n0\n70\n16\n10\n0\n20\n0\n30\n0\n\
+                 0\nVERTEX\n8\n0\n10\n0\n20\n0\n0\nVERTEX\n8\n0\n10\n1\n20\n0\n\
+                 0\nSEQEND\n8\n0\n");
+    assert!(d.entities.is_empty());
+    assert_eq!(d.skipped["POLYLINE(mesh)"], 1);
+}
+
+#[test]
+fn ocs_mirror_circle_and_text() {
+    // Extrusion (0,0,-1): OCS x flips. Circle centre (10,0) r5 -> x -15..-5.
+    let d = dxf("0\nCIRCLE\n8\n0\n10\n10\n20\n0\n30\n0\n40\n5\n210\n0\n220\n0\n230\n-1\n\
+                 0\nTEXT\n8\n0\n10\n10\n20\n2\n30\n0\n40\n1\n1\nHi\n210\n0\n220\n0\n230\n-1\n");
+    let bb = d.bbox().unwrap();
+    assert!((bb.min.x + 15.0).abs() < 0.05 && (bb.max.x + 5.0).abs() < 0.05, "{bb:?}");
+    assert_eq!(d.kinds()["CIRCLE"], 1);
+    let hits = search(&d, "hi");
+    assert_eq!(hits[0].pos, Some(Pt::new(-10.0, 2.0)));
+}
+
+#[test]
+fn ocs_lwpolyline_bulge_mirrored_not_flattened_wrong() {
+    let d = dxf("0\nLWPOLYLINE\n8\n0\n90\n2\n70\n0\n10\n0\n20\n0\n42\n1.0\n10\n20\n20\n0\n\
+                 210\n0\n220\n0\n230\n-1\n");
+    let bb = d.bbox().unwrap();
+    assert!((bb.min.x + 20.0).abs() < 0.05 && bb.max.x.abs() < 0.05, "{bb:?}");
+    assert!((bb.max.y - 10.0).abs() < 0.05, "max.y={}", bb.max.y);
+}
+
+#[test]
+fn dwgcodepage_windows1256_arabic_text_and_search() {
+    // "غرفة" in windows-1256 bytes, layer "الأبواب" likewise.
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"0\nSECTION\n2\nHEADER\n9\n$DWGCODEPAGE\n3\nANSI_1256\n0\nENDSEC\n\
+        0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n");
+    bytes.extend_from_slice(&[199, 225, 195, 200, 230, 199, 200]); // الأبواب
+    bytes.extend_from_slice(b"\n10\n1\n20\n2\n40\n1\n1\n");
+    bytes.extend_from_slice(&[219, 209, 221, 201]); // غرفة
+    bytes.extend_from_slice(b"\n0\nENDSEC\n0\nEOF\n");
+    let d = parse_dxf_bytes(&bytes).unwrap();
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    // ة/ه folding: searching غرفه finds غرفة; hamza folding finds layer.
+    let hits = search(&d, "غرفه");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].label, "غرفة");
+    let hits = search(&d, "الابواب");
+    assert_eq!(hits[0].kind, "LAYER");
+    assert_eq!(hits[0].label, "الأبواب");
+}
+
+#[test]
+fn utf8_wins_over_codepage_and_unknown_codepage_warns() {
+    let ok = parse_dxf_bytes("0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n0\n10\n0\n20\n0\n40\n1\n1\nغرفة\n0\nENDSEC\n".as_bytes()).unwrap();
+    assert_eq!(search(&ok, "غرفة")[0].label, "غرفة");
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"0\nSECTION\n2\nHEADER\n9\n$DWGCODEPAGE\n3\nANSI_1251\n0\nENDSEC\n\
+        0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n0\n10\n0\n20\n0\n40\n1\n1\n");
+    bytes.extend_from_slice(&[0xC0, 0xC1]);
+    bytes.extend_from_slice(b"\n0\nENDSEC\n");
+    let d = parse_dxf_bytes(&bytes).unwrap();
+    assert!(d.warnings.iter().any(|w| w.contains("ANSI_1251")), "{:?}", d.warnings);
+}
+
+#[test]
+fn search_exact_first_terms_and_layers() {
+    let d = dxf("0\nTEXT\n8\nROOMS\n10\n0\n20\n0\n40\n1\n1\nKitchen sink\n\
+                 0\nTEXT\n8\nROOMS\n10\n5\n20\n0\n40\n1\n1\nKitchen\n\
+                 0\nLINE\n8\nKITCHEN-WALLS\n10\n0\n20\n0\n11\n1\n21\n0\n");
+    let hits = search(&d, "kitchen");
+    assert_eq!(hits[0].label, "Kitchen"); // exact before partial
+    assert_eq!(hits[1].label, "Kitchen sink");
+    assert_eq!(hits[2].kind, "LAYER");
+    assert_eq!(search(&d, "kitchen sink").len(), 1); // all terms must match
+    assert!(search(&d, "  ").is_empty());
+    assert_eq!(normalize_search("الأَبْواب ٣"), "الابواب 3");
+}
+
+#[test]
+fn mtext_code3_chunks_joined() {
+    let d = dxf("0\nMTEXT\n8\n0\n10\n0\n20\n0\n40\n1\n3\nFirst part \n3\nsecond \n1\nthird\n");
+    assert_eq!(search(&d, "second third").len(), 1);
+}
